@@ -14,12 +14,32 @@ public sealed class QuadScene
     private readonly TextOverlay _textOverlay;
     private readonly QuadSimulation _simulation = new();
 
+    /// <summary>
+    /// Creates the scene synchronously. Use <see cref="CreateAsync"/> in the
+    /// browser, where WebGPU pipeline creation must not block.
+    /// </summary>
     public QuadScene(Device device, Queue queue, TextureFormat format)
+        : this(
+            device,
+            queue,
+            QuadRenderer.CreateSync(device, queue, format),
+            TextOverlay.CreateSync(device, queue, format))
+    {
+    }
+
+    private QuadScene(Device device, Queue queue, QuadRenderer renderer, TextOverlay textOverlay)
     {
         _device = device;
         _queue = queue;
-        _renderer = new QuadRenderer(device, queue, format);
-        _textOverlay = new TextOverlay(device, queue, format);
+        _renderer = renderer;
+        _textOverlay = textOverlay;
+    }
+
+    public static async Task<QuadScene> CreateAsync(Device device, Queue queue, TextureFormat format)
+    {
+        var renderer = await QuadRenderer.CreateAsync(device, queue, format);
+        var overlay = await TextOverlay.CreateAsync(device, queue, format);
+        return new QuadScene(device, queue, renderer, overlay);
     }
 
     public int Count => _simulation.Count;
@@ -80,6 +100,11 @@ public sealed class QuadScene
 
         pass.End();
         _queue.Submit(encoder.Finish());
-        surface.Present();
+
+        // The browser presents the canvas automatically after the JS task ends.
+        if (!OperatingSystem.IsBrowser())
+        {
+            surface.Present();
+        }
     }
 }

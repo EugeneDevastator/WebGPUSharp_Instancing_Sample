@@ -17,3 +17,7 @@ coverage*.xml
 # OS noise
 .DS_Store
 Thumbs.db
+
+# Python bytecode from the Emscripten port
+__pycache__/
+*.pyc

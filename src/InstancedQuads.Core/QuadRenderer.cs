@@ -13,26 +13,73 @@ internal sealed class QuadRenderer
     private readonly BindGroup _bindGroup;
     private readonly RenderPipeline _pipeline;
 
-    public QuadRenderer(Device device, Queue queue, TextureFormat format)
+    private QuadRenderer(
+        Queue queue,
+        GpuBuffer quadBuffer,
+        BindGroupLayout bindGroupLayout,
+        PipelineLayout pipelineLayout,
+        BindGroup bindGroup,
+        RenderPipeline pipeline)
     {
-        if (Unsafe.SizeOf<Quad>() != Quad.SizeInBytes)
-        {
-            throw new InvalidOperationException(
-                $"Quad must be {Quad.SizeInBytes} bytes to match the WGSL layout, but was {Unsafe.SizeOf<Quad>()}.");
-        }
-
         _queue = queue;
+        _quadBuffer = quadBuffer;
+        _bindGroupLayout = bindGroupLayout;
+        _pipelineLayout = pipelineLayout;
+        _bindGroup = bindGroup;
+        _pipeline = pipeline;
+    }
 
+    public static QuadRenderer CreateSync(Device device, Queue queue, TextureFormat format)
+    {
+        ValidateQuadLayout();
+        var resources = CreateResources(device);
+        var pipeline = RenderPipelines.CreateSync(
+            device, "quads", resources.Shader, resources.PipelineLayout, format);
+
+        return new QuadRenderer(
+            queue,
+            resources.QuadBuffer,
+            resources.BindGroupLayout,
+            resources.PipelineLayout,
+            resources.BindGroup,
+            pipeline);
+    }
+
+    public static async Task<QuadRenderer> CreateAsync(Device device, Queue queue, TextureFormat format)
+    {
+        ValidateQuadLayout();
+        var resources = CreateResources(device);
+        var pipeline = await RenderPipelines.CreateAsync(
+            device, "quads", resources.Shader, resources.PipelineLayout, format);
+
+        return new QuadRenderer(
+            queue,
+            resources.QuadBuffer,
+            resources.BindGroupLayout,
+            resources.PipelineLayout,
+            resources.BindGroup,
+            pipeline);
+    }
+
+    private sealed record Resources(
+        GpuBuffer QuadBuffer,
+        BindGroupLayout BindGroupLayout,
+        PipelineLayout PipelineLayout,
+        BindGroup BindGroup,
+        ShaderModule Shader);
+
+    private static Resources CreateResources(Device device)
+    {
         var bufferSize = (ulong)QuadSimulation.MaxQuads * Quad.SizeInBytes;
 
-        _quadBuffer = device.CreateBuffer(new BufferDescriptor
+        var quadBuffer = device.CreateBuffer(new BufferDescriptor
         {
             Label = "quads",
             Size = bufferSize,
             Usage = BufferUsage.Storage | BufferUsage.CopyDst,
         });
 
-        _bindGroupLayout = device.CreateBindGroupLayout(new BindGroupLayoutDescriptor
+        var bindGroupLayout = device.CreateBindGroupLayout(new BindGroupLayoutDescriptor
         {
             Label = "quads",
             Entries =
@@ -49,26 +96,26 @@ internal sealed class QuadRenderer
             ],
         });
 
-        _bindGroup = device.CreateBindGroup(new BindGroupDescriptor
+        var bindGroup = device.CreateBindGroup(new BindGroupDescriptor
         {
             Label = "quads",
-            Layout = _bindGroupLayout,
+            Layout = bindGroupLayout,
             Entries =
             [
                 new BindGroupEntry
                 {
                     Binding = 0,
-                    Buffer = _quadBuffer,
+                    Buffer = quadBuffer,
                     Offset = 0,
                     Size = bufferSize,
                 },
             ],
         });
 
-        _pipelineLayout = device.CreatePipelineLayout(new PipelineLayoutDescriptor
+        var pipelineLayout = device.CreatePipelineLayout(new PipelineLayoutDescriptor
         {
             Label = "quads",
-            BindGroupLayouts = [_bindGroupLayout],
+            BindGroupLayouts = [bindGroupLayout],
         });
 
         var shader = device.CreateShaderModuleWGSL(new ShaderModuleWGSLDescriptor
@@ -76,47 +123,16 @@ internal sealed class QuadRenderer
             Code = ShaderSource.Quads,
         });
 
-        _pipeline = device.CreateRenderPipelineSync(new RenderPipelineDescriptor
+        return new Resources(quadBuffer, bindGroupLayout, pipelineLayout, bindGroup, shader);
+    }
+
+    private static void ValidateQuadLayout()
+    {
+        if (Unsafe.SizeOf<Quad>() != Quad.SizeInBytes)
         {
-            Label = "quads",
-            Layout = _pipelineLayout,
-            Vertex = new VertexState
-            {
-                Module = shader,
-                EntryPoint = "vs_main",
-            },
-            Fragment = new FragmentState
-            {
-                Module = shader,
-                EntryPoint = "fs_main",
-                Targets =
-                [
-                    new ColorTargetState
-                    {
-                        Format = format,
-                        Blend = new BlendState
-                        {
-                            Color = new BlendComponent
-                            {
-                                SrcFactor = BlendFactor.SrcAlpha,
-                                DstFactor = BlendFactor.OneMinusSrcAlpha,
-                                Operation = BlendOperation.Add,
-                            },
-                            Alpha = new BlendComponent
-                            {
-                                SrcFactor = BlendFactor.One,
-                                DstFactor = BlendFactor.OneMinusSrcAlpha,
-                                Operation = BlendOperation.Add,
-                            },
-                        },
-                    },
-                ],
-            },
-            Primitive = new PrimitiveState
-            {
-                Topology = PrimitiveTopology.TriangleList,
-            },
-        });
+            throw new InvalidOperationException(
+                $"Quad must be {Quad.SizeInBytes} bytes to match the WGSL layout, but was {Unsafe.SizeOf<Quad>()}.");
+        }
     }
 
     public void Upload(ReadOnlySpan<Quad> quads) =>

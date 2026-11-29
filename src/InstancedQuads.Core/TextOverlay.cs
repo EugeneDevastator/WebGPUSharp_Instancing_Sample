@@ -38,7 +38,6 @@ internal sealed class TextOverlay
     private static readonly Vector4 TextColor = new(1f, 1f, 1f, 1f);
     private static readonly Vector4 ShadowColor = new(0f, 0f, 0f, 0.75f);
 
-    private readonly Device _device;
     private readonly Queue _queue;
     private readonly GpuBuffer _instanceBuffer;
     private readonly GpuBuffer _glyphBuffer;
@@ -50,17 +49,47 @@ internal sealed class TextOverlay
 
     private int _instanceCount;
 
-    public TextOverlay(Device device, Queue queue, TextureFormat format)
+    private TextOverlay(Queue queue, Resources resources, RenderPipeline pipeline)
     {
-        if (Unsafe.SizeOf<GlyphInstance>() != GlyphInstance.SizeInBytes)
-        {
-            throw new InvalidOperationException(
-                $"GlyphInstance must be {GlyphInstance.SizeInBytes} bytes to match WGSL, but was {Unsafe.SizeOf<GlyphInstance>()}.");
-        }
-
-        _device = device;
         _queue = queue;
+        _instanceBuffer = resources.InstanceBuffer;
+        _glyphBuffer = resources.GlyphBuffer;
+        _bindGroupLayout = resources.BindGroupLayout;
+        _pipelineLayout = resources.PipelineLayout;
+        _bindGroup = resources.BindGroup;
+        _pipeline = pipeline;
+    }
 
+    public static TextOverlay CreateSync(Device device, Queue queue, TextureFormat format)
+    {
+        ValidateGlyphLayout();
+        var resources = CreateResources(device, queue);
+        var pipeline = RenderPipelines.CreateSync(
+            device, "text", resources.Shader, resources.PipelineLayout, format);
+
+        return new TextOverlay(queue, resources, pipeline);
+    }
+
+    public static async Task<TextOverlay> CreateAsync(Device device, Queue queue, TextureFormat format)
+    {
+        ValidateGlyphLayout();
+        var resources = CreateResources(device, queue);
+        var pipeline = await RenderPipelines.CreateAsync(
+            device, "text", resources.Shader, resources.PipelineLayout, format);
+
+        return new TextOverlay(queue, resources, pipeline);
+    }
+
+    private sealed record Resources(
+        GpuBuffer InstanceBuffer,
+        GpuBuffer GlyphBuffer,
+        BindGroupLayout BindGroupLayout,
+        PipelineLayout PipelineLayout,
+        BindGroup BindGroup,
+        ShaderModule Shader);
+
+    private static Resources CreateResources(Device device, Queue queue)
+    {
         var glyphRows = new uint[Font8x8.GlyphCount * Font8x8.GlyphSize];
         var font = Font8x8.Basic;
         for (var i = 0; i < glyphRows.Length; i++)
@@ -68,22 +97,22 @@ internal sealed class TextOverlay
             glyphRows[i] = font[i];
         }
 
-        _glyphBuffer = device.CreateBuffer(new BufferDescriptor
+        var glyphBuffer = device.CreateBuffer(new BufferDescriptor
         {
             Label = "font8x8",
             Size = (ulong)glyphRows.Length * sizeof(uint),
             Usage = BufferUsage.Storage | BufferUsage.CopyDst,
         });
-        queue.WriteBuffer(_glyphBuffer, 0, glyphRows);
+        queue.WriteBuffer(glyphBuffer, 0, glyphRows);
 
-        _instanceBuffer = device.CreateBuffer(new BufferDescriptor
+        var instanceBuffer = device.CreateBuffer(new BufferDescriptor
         {
             Label = "text instances",
-            Size = (ulong)(_instances.Length * GlyphInstance.SizeInBytes),
+            Size = (ulong)(MaxGlyphsPerPass * 2 * GlyphInstance.SizeInBytes),
             Usage = BufferUsage.Storage | BufferUsage.CopyDst,
         });
 
-        _bindGroupLayout = device.CreateBindGroupLayout(new BindGroupLayoutDescriptor
+        var bindGroupLayout = device.CreateBindGroupLayout(new BindGroupLayoutDescriptor
         {
             Label = "text",
             Entries =
@@ -103,21 +132,21 @@ internal sealed class TextOverlay
             ],
         });
 
-        _bindGroup = device.CreateBindGroup(new BindGroupDescriptor
+        var bindGroup = device.CreateBindGroup(new BindGroupDescriptor
         {
             Label = "text",
-            Layout = _bindGroupLayout,
+            Layout = bindGroupLayout,
             Entries =
             [
-                new BindGroupEntry { Binding = 0, Buffer = _instanceBuffer },
-                new BindGroupEntry { Binding = 1, Buffer = _glyphBuffer },
+                new BindGroupEntry { Binding = 0, Buffer = instanceBuffer },
+                new BindGroupEntry { Binding = 1, Buffer = glyphBuffer },
             ],
         });
 
-        _pipelineLayout = device.CreatePipelineLayout(new PipelineLayoutDescriptor
+        var pipelineLayout = device.CreatePipelineLayout(new PipelineLayoutDescriptor
         {
             Label = "text",
-            BindGroupLayouts = [_bindGroupLayout],
+            BindGroupLayouts = [bindGroupLayout],
         });
 
         var shader = device.CreateShaderModuleWGSL(new ShaderModuleWGSLDescriptor
@@ -125,47 +154,16 @@ internal sealed class TextOverlay
             Code = ShaderSource.Text,
         });
 
-        _pipeline = device.CreateRenderPipelineSync(new RenderPipelineDescriptor
+        return new Resources(instanceBuffer, glyphBuffer, bindGroupLayout, pipelineLayout, bindGroup, shader);
+    }
+
+    private static void ValidateGlyphLayout()
+    {
+        if (Unsafe.SizeOf<GlyphInstance>() != GlyphInstance.SizeInBytes)
         {
-            Label = "text",
-            Layout = _pipelineLayout,
-            Vertex = new VertexState
-            {
-                Module = shader,
-                EntryPoint = "vs_main",
-            },
-            Fragment = new FragmentState
-            {
-                Module = shader,
-                EntryPoint = "fs_main",
-                Targets =
-                [
-                    new ColorTargetState
-                    {
-                        Format = format,
-                        Blend = new BlendState
-                        {
-                            Color = new BlendComponent
-                            {
-                                SrcFactor = BlendFactor.SrcAlpha,
-                                DstFactor = BlendFactor.OneMinusSrcAlpha,
-                                Operation = BlendOperation.Add,
-                            },
-                            Alpha = new BlendComponent
-                            {
-                                SrcFactor = BlendFactor.One,
-                                DstFactor = BlendFactor.OneMinusSrcAlpha,
-                                Operation = BlendOperation.Add,
-                            },
-                        },
-                    },
-                ],
-            },
-            Primitive = new PrimitiveState
-            {
-                Topology = PrimitiveTopology.TriangleList,
-            },
-        });
+            throw new InvalidOperationException(
+                $"GlyphInstance must be {GlyphInstance.SizeInBytes} bytes to match WGSL, but was {Unsafe.SizeOf<GlyphInstance>()}.");
+        }
     }
 
     public void Draw(

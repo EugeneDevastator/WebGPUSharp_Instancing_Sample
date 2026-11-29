@@ -3,4 +3,7 @@
     <Project Path="src/InstancedQuads.Core/InstancedQuads.Core.csproj" />
     <Project Path="src/InstancedQuads/InstancedQuads.csproj" />
   </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/WasmHost/WasmHost.csproj" />
+  </Folder>
 </Solution>

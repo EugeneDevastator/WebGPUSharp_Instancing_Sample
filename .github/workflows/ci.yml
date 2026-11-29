@@ -168,13 +168,61 @@ jobs:
           path: artifacts/${{ matrix.rid }}/*-Signed.apk
           if-no-files-found: error
 
+  # NativeAOT-LLVM browser build. WebGPU in the browser is provided by the
+  # emdawnwebgpu Emscripten port; the window/canvas comes from the SDL2 port.
+  wasm:
+    name: wasm / browser
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install WebAssembly workload
+        run: sudo -E env "PATH=$PATH" dotnet workload install wasm-tools
+
+      # NativeAOT-LLVM is pinned to the LLVM 19 toolchain in Emscripten 3.1.56.
+      # Using a newer Emscripten produces bitcode DataLayout mismatch crashes.
+      - name: Install Emscripten SDK 3.1.56
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          cd "$RUNNER_TEMP/emsdk"
+          ./emsdk install 3.1.56
+          ./emsdk activate 3.1.56
+
+      - name: Publish WebAssembly
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          dotnet publish src/InstancedQuads.Web/InstancedQuads.Web.csproj \
+            -c Release -r browser-wasm -o artifacts/browser-wasm
+
+      - name: Verify browser payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh artifacts/browser-wasm
+          test -f artifacts/browser-wasm/index.html
+          test -f artifacts/browser-wasm/InstancedQuads.js
+          test -f artifacts/browser-wasm/InstancedQuads.wasm
+
+      - name: Upload WebAssembly site
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-browser
+          path: artifacts/browser-wasm
+          if-no-files-found: error
+
   # Republish every artifact into one overwritable "latest" release.
   # The release and its tag are deleted and recreated on each push to main,
   # so https://github.com/<owner>/<repo>/releases/tag/latest always points at
   # the newest successful build.
   release:
     name: release / latest
-    needs: [build, aot, android]
+    needs: [build, aot, android, wasm]
     if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     concurrency:
@@ -210,6 +258,12 @@ jobs:
             cp "$apk" "dist/assets/InstancedQuads-${rid}.apk"
           done
 
+          # Browser build: one zip containing the static site.
+          if [ -d dist/raw/wasm-browser ]; then
+            find dist/raw/wasm-browser -name '*.pdb' -delete
+            (cd dist/raw/wasm-browser && zip -q -r -9 ../../assets/InstancedQuads-web.zip .)
+          fi
+
           (cd dist/assets && sha256sum * > SHA256SUMS.txt)
           ls -lh dist/assets
 
@@ -238,12 +292,14 @@ jobs:
           | Linux x64 / arm64 | InstancedQuads-linux-*.zip |
           | macOS x64 / arm64 | InstancedQuads-osx-*.zip |
           | Android arm64 / x64 | InstancedQuads-android-*.apk |
+          | Web (browser) | InstancedQuads-web.zip |
 
           Run:
           - Windows: unzip and run InstancedQuads.exe
           - Linux: unzip and run ./InstancedQuads
           - macOS: unzip and run ./InstancedQuads (remove the quarantine attribute if Gatekeeper blocks it)
           - Android: adb install -r InstancedQuads-android-arm64.apk (Android 8.0+, Vulkan)
+          - Web: unzip and serve over HTTP (must send application/wasm); any static server works, or use tools/WasmHost
 
           All desktop builds are self-contained NativeAOT binaries (no .NET runtime needed).
           This release and the latest tag are replaced on every push to main.
